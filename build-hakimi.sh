@@ -364,11 +364,13 @@ SRC_LS="$SRC/Contents/Resources/bin/language_server"
 echo "==> 复制只读源 $SRC -> $STAGE"
 cp -R -p "$SRC" "$STAGE"
 
-# 在修改前从只读源提取官方 entitlements
+# 在修改前从只读源提取官方 entitlements 与签名标识（保留 language_server 原 Identifier，避免 ad-hoc 拼接 40 位后缀）
 ENT_APP="$WORK/app.entitlements"
 ENT_LS="$WORK/ls.entitlements"
 codesign -d --entitlements - --xml "$SRC"    2>/dev/null > "$ENT_APP" || true
 codesign -d --entitlements - --xml "$SRC_LS" 2>/dev/null > "$ENT_LS"  || true
+LS_SIGN_ID="$(codesign -dv "$SRC_LS" 2>&1 | sed -n 's/^Identifier=//p' | head -n 1 | sed -E 's/-[0-9a-fA-F]{40}$//' || true)"
+[[ -n "$LS_SIGN_ID" ]] || LS_SIGN_ID="language_server"
 [[ -s "$ENT_APP" ]] || printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd"><plist version="1.0"><dict/></plist>' > "$ENT_APP"
 [[ -s "$ENT_LS" ]] || cat <<'PLIST' > "$ENT_LS"
 <?xml version="1.0" encoding="UTF-8"?>
@@ -484,7 +486,7 @@ MAIN_EXEC="$STAGE/Contents/MacOS/Antigravity"
 cp -p "$MAIN_EXEC" "$MAIN_EXEC.tmp_inode"
 mv -f "$MAIN_EXEC.tmp_inode" "$MAIN_EXEC"
 
-codesign --force --sign - --options runtime --entitlements "$ENT_LS" "$STAGE_LS"
+codesign --force --sign - --identifier "$LS_SIGN_ID" --options runtime --entitlements "$ENT_LS" "$STAGE_LS"
 # 外层不能加 --options runtime，否则 Library Validation 会拒绝 Google 原签的 Electron Framework
 codesign --force --sign - --entitlements "$ENT_APP" "$STAGE"
 codesign --verify --strict "$STAGE_LS" || { echo "language_server 签名校验失败" >&2; exit 1; }

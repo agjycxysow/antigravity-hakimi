@@ -1130,6 +1130,26 @@ function extractEntitlements(targetPath, fallbackXml, execImpl = execFileSync) {
   return fallbackXml;
 }
 
+function normalizeCodeSignIdentifier(rawIdentifier, fallbackIdentifier = null) {
+  const trimmed = String(rawIdentifier || '').trim();
+  if (!trimmed) return fallbackIdentifier || null;
+  const stripped = trimmed.replace(/-[0-9a-fA-F]{40}$/, '');
+  return stripped || fallbackIdentifier || null;
+}
+
+function extractCodeSignIdentifier(targetPath, fallbackIdentifier = null, spawnImpl = spawnSync) {
+  try {
+    // codesign -dv writes metadata (including Identifier=...) to stderr even on exit 0
+    const r = spawnImpl('/usr/bin/codesign', ['-dv', targetPath], { encoding: 'utf8' });
+    const out = `${r?.stdout || ''}\n${r?.stderr || ''}`;
+    const m = out.match(/^Identifier=(.+)$/m);
+    if (m && m[1]) {
+      return normalizeCodeSignIdentifier(m[1], fallbackIdentifier);
+    }
+  } catch {}
+  return fallbackIdentifier || null;
+}
+
 function cloneAppBundle(srcAppPath, destAppPath, execImpl = execFileSync) {
   asarEngine.assertNotOfficialAntigravityApp(destAppPath, '复制沙盒应用');
   fs.mkdirSync(path.dirname(destAppPath), { recursive: true });
@@ -1185,13 +1205,15 @@ function stageBuildHakimiApp(spec = {}, options = {}) {
     const stageAsar = path.join(stageAppPath, 'Contents', 'Resources', 'app.asar');
     const stagePlist = path.join(stageAppPath, 'Contents', 'Info.plist');
 
-    // Stage 2: Extract official entitlements before mutating binaries
+    // Stage 2: Extract official entitlements & signing identifier before mutating binaries
     currentStage = 'entitlements';
     const entAppPath = path.join(stageDir, 'app.entitlements');
     const entLsPath = path.join(stageDir, 'ls.entitlements');
+    let lsSignId = 'language_server';
     if (options.skipCodesign !== true && process.platform === 'darwin') {
       fs.writeFileSync(entAppPath, extractEntitlements(sourceAppPath, FALLBACK_APP_ENTITLEMENTS, execImpl), 'utf8');
       fs.writeFileSync(entLsPath, extractEntitlements(srcLs, FALLBACK_LS_ENTITLEMENTS, execImpl), 'utf8');
+      lsSignId = extractCodeSignIdentifier(srcLs, 'language_server', options.spawnSync || spawnSync);
     }
 
     // Stage 3: Region / Free-tier unlock patch on language_server
@@ -1282,11 +1304,10 @@ function stageBuildHakimiApp(spec = {}, options = {}) {
       fs.renameSync(tmpInode, mainExec);
     }
     if (options.skipCodesign !== true && process.platform === 'darwin') {
-      execImpl(
-        '/usr/bin/codesign',
-        ['--force', '--sign', '-', '--options', 'runtime', '--entitlements', entLsPath, stageLs],
-        { stdio: 'pipe' }
-      );
+      const lsSignArgs = ['--force', '--sign', '-'];
+      if (lsSignId) lsSignArgs.push('--identifier', lsSignId);
+      lsSignArgs.push('--options', 'runtime', '--entitlements', entLsPath, stageLs);
+      execImpl('/usr/bin/codesign', lsSignArgs, { stdio: 'pipe' });
       // Outer app MUST NOT use --options runtime so Library Validation allows Google-signed Electron Framework
       execImpl(
         '/usr/bin/codesign',
@@ -1617,6 +1638,8 @@ module.exports = {
   writeBuildMeta,
   updateInfoPlistIntegrity,
   extractEntitlements,
+  normalizeCodeSignIdentifier,
+  extractCodeSignIdentifier,
   cloneAppBundle,
   stageBuildHakimiApp,
   cleanupOrphanUpdaterArtifacts,
