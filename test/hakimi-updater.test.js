@@ -1408,8 +1408,12 @@ test('hakimi-builder preserves original codesign identifier and strips ad-hoc 40
   });
   assert.equal(onError, 'language_server');
 
-  // Verify build-hakimi.sh passes --identifier "$LS_SIGN_ID" when signing language_server
+  // Default spawnSync fallback works cleanly without throwing ReferenceError on missing files
+  assert.equal(builder.extractCodeSignIdentifier('/tmp/__nonexistent_hakimi_ls__', 'language_server'), 'language_server');
+
+  // Verify build-hakimi.sh passes --identifier "$LS_SIGN_ID" when signing language_server (both persistent cert and ad-hoc)
   const buildSh = fs.readFileSync(path.join(__dirname, '..', 'build-hakimi.sh'), 'utf8');
   assert.match(buildSh, /LS_SIGN_ID=/);
+  assert.match(buildSh, /codesign --force --sign "\$id" --identifier "\$LS_SIGN_ID" --timestamp=none --options runtime --entitlements "\$ENT_LS" "\$STAGE_LS"/);
   assert.match(buildSh, /codesign --force --sign - --identifier "\$LS_SIGN_ID" --options runtime --entitlements "\$ENT_LS" "\$STAGE_LS"/);
 });

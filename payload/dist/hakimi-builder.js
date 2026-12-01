@@ -22,9 +22,10 @@ const fs = require('fs');
 const https = require('https');
 const os = require('os');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const asarEngine = require('./asar-engine');
+const hakimiCodesign = require('./hakimi-codesign');
 const upgradeHelper = require('./hakimi-upgrade-helper');
 
 const DEFAULT_OFFICIAL_FEED_URL =
@@ -1131,23 +1132,11 @@ function extractEntitlements(targetPath, fallbackXml, execImpl = execFileSync) {
 }
 
 function normalizeCodeSignIdentifier(rawIdentifier, fallbackIdentifier = null) {
-  const trimmed = String(rawIdentifier || '').trim();
-  if (!trimmed) return fallbackIdentifier || null;
-  const stripped = trimmed.replace(/-[0-9a-fA-F]{40}$/, '');
-  return stripped || fallbackIdentifier || null;
+  return hakimiCodesign.normalizeCodeSignIdentifier(rawIdentifier, fallbackIdentifier);
 }
 
 function extractCodeSignIdentifier(targetPath, fallbackIdentifier = null, spawnImpl = spawnSync) {
-  try {
-    // codesign -dv writes metadata (including Identifier=...) to stderr even on exit 0
-    const r = spawnImpl('/usr/bin/codesign', ['-dv', targetPath], { encoding: 'utf8' });
-    const out = `${r?.stdout || ''}\n${r?.stderr || ''}`;
-    const m = out.match(/^Identifier=(.+)$/m);
-    if (m && m[1]) {
-      return normalizeCodeSignIdentifier(m[1], fallbackIdentifier);
-    }
-  } catch {}
-  return fallbackIdentifier || null;
+  return hakimiCodesign.extractCodeSignIdentifier(targetPath, fallbackIdentifier, spawnImpl);
 }
 
 function cloneAppBundle(srcAppPath, destAppPath, execImpl = execFileSync) {
@@ -1303,20 +1292,40 @@ function stageBuildHakimiApp(spec = {}, options = {}) {
       fs.chmodSync(tmpInode, fs.statSync(mainExec).mode);
       fs.renameSync(tmpInode, mainExec);
     }
+    let signingResult = null;
     if (options.skipCodesign !== true && process.platform === 'darwin') {
-      const lsSignArgs = ['--force', '--sign', '-'];
-      if (lsSignId) lsSignArgs.push('--identifier', lsSignId);
-      lsSignArgs.push('--options', 'runtime', '--entitlements', entLsPath, stageLs);
-      execImpl('/usr/bin/codesign', lsSignArgs, { stdio: 'pipe' });
-      // Outer app MUST NOT use --options runtime so Library Validation allows Google-signed Electron Framework
-      execImpl(
-        '/usr/bin/codesign',
-        ['--force', '--sign', '-', '--entitlements', entAppPath, stageAppPath],
-        { stdio: 'pipe' }
+      const codesignMod =
+        options.codesignModule ||
+        (patcherRoot && fs.existsSync(path.join(patcherRoot, 'payload', 'dist', 'hakimi-codesign.js'))
+          ? require(path.join(patcherRoot, 'payload', 'dist', 'hakimi-codesign.js'))
+          : hakimiCodesign);
+      signingResult = codesignMod.signAndVerifyTargets(
+        {
+          stageAppPath,
+          entAppPath,
+          stageLsPath: stageLs,
+          entLsPath,
+          lsIdentifier: lsSignId,
+          signLs: true,
+          verifyLs: true,
+        },
+        {
+          execFileSync: execImpl,
+          spawnSync: options.spawnSync,
+          env: options.env,
+          requestedIdentity: spec.signingIdentity !== undefined ? spec.signingIdentity : options.signingIdentity,
+          forceAdhoc: Boolean(spec.forceAdhoc || options.forceAdhoc),
+          existingAppPath: targetInstalledAppPath,
+          allowCreate: false,
+          requirePersistentIfExisting: true,
+          allowOfficialForTest: options.allowOfficialForTest,
+          validIdentities: options.validIdentities,
+          existingSignature: options.existingSignature,
+          onStage: (stageName) => {
+            currentStage = stageName;
+          },
+        }
       );
-      currentStage = 'verify';
-      execImpl('/usr/bin/codesign', ['--verify', '--strict', stageLs], { stdio: 'pipe' });
-      execImpl('/usr/bin/codesign', ['--verify', '--strict', stageAppPath], { stdio: 'pipe' });
     }
 
     // Clean ephemeral build helpers in stageDir (keep only 哈基米.app + optional staged clean zip)
@@ -1335,6 +1344,7 @@ function stageBuildHakimiApp(spec = {}, options = {}) {
       usingCustomIcon,
       inspect: packRes.inspect,
       buildMeta,
+      signing: signingResult,
     };
   } catch (err) {
     // Immediately clean failed staging directory to keep 0 wasted disk space
