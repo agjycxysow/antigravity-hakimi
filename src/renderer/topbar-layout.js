@@ -201,6 +201,92 @@
     } catch {}
   }
 
+  function supportsTopLayerPopover(node) {
+    return Boolean(
+      node &&
+      typeof node.showPopover === 'function' &&
+      typeof node.hidePopover === 'function'
+    );
+  }
+
+  function isTopLayerPopoverOpen(node) {
+    if (!node) return false;
+    try {
+      if (typeof node.matches === 'function') {
+        return node.matches(':popover-open');
+      }
+    } catch {}
+    return false;
+  }
+
+  function showTopLayerPopover(node) {
+    if (!supportsTopLayerPopover(node)) return false;
+    try {
+      if (!isTopLayerPopoverOpen(node)) {
+        node.showPopover();
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function hideTopLayerPopover(node) {
+    if (!supportsTopLayerPopover(node)) return false;
+    try {
+      if (isTopLayerPopoverOpen(node)) {
+        node.hidePopover();
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function repromoteOpenTopLayerPopovers() {
+    const pContext = el('panel');
+    const pTokens = el('panel-tokens');
+    const pOverflow = el('overflow-menu');
+    const ctxTip = el('context-tooltip');
+    const actionTip = el('topbar-action-tooltip');
+    const colorPop = el('color-picker-popover');
+    const hPop = el('heat-pop');
+    if (pContext && !pContext.hidden) showTopLayerPopover(pContext);
+    if (pTokens && !pTokens.hidden) showTopLayerPopover(pTokens);
+    if (pOverflow && !pOverflow.hidden) showTopLayerPopover(pOverflow);
+    if (ctxTip && ctxTip.getAttribute?.('data-visible') === 'true') showTopLayerPopover(ctxTip);
+    if (actionTip && actionTip.getAttribute?.('data-visible') === 'true') showTopLayerPopover(actionTip);
+    if (colorPop && !colorPop.hidden) showTopLayerPopover(colorPop);
+    if (hPop && hPop.style?.opacity === '1') showTopLayerPopover(hPop);
+  }
+
+  function hideAllTopLayerPopovers() {
+    for (const id of ['heat-pop', 'color-picker-popover', 'topbar-action-tooltip', 'context-tooltip', 'overflow-menu', 'panel-tokens', 'panel']) {
+      hideTopLayerPopover(el(id));
+    }
+  }
+
+  function mountHostToContainer(parent, refNode = null) {
+    if (!parent || host.parentElement === parent) return;
+    let movedAtomically = false;
+    if (host.isConnected && typeof parent.moveBefore === 'function') {
+      try {
+        parent.moveBefore(host, refNode || null);
+        movedAtomically = host.parentElement === parent;
+      } catch {
+        movedAtomically = false;
+      }
+    }
+    if (!movedAtomically) {
+      if (refNode && typeof parent.insertBefore === 'function') {
+        parent.insertBefore(host, refNode);
+      } else if (typeof parent.appendChild === 'function') {
+        parent.appendChild(host);
+      }
+      repromoteOpenTopLayerPopovers();
+    }
+  }
+
   function ensureHostDocked() {
     if (state.disposed) return;
     syncWindowControlsOverlay();
@@ -222,13 +308,8 @@
         }
       } catch {}
 
-      if (host.parentElement !== targetContainer) {
-        if (targetContainer.firstChild && targetContainer !== titlebar) {
-          targetContainer.insertBefore(host, targetContainer.firstChild);
-        } else {
-          targetContainer.appendChild(host);
-        }
-      }
+      const refNode = (targetContainer !== titlebar && targetContainer.firstChild) ? targetContainer.firstChild : null;
+      mountHostToContainer(targetContainer, refNode);
       host.setAttribute('data-dock', 'flow');
       try {
         host.style.removeProperty?.('right');
@@ -265,12 +346,11 @@
       }
     } else {
       const fallbackParent = document.body || document.documentElement;
-      if (fallbackParent && host.parentElement !== fallbackParent) {
-        fallbackParent.appendChild(host);
-      }
+      mountHostToContainer(fallbackParent, null);
       host.setAttribute('data-dock', 'fixed');
       updateFixedFallbackPosition();
     }
+    repromoteOpenTopLayerPopovers();
     updateResponsiveLayout();
   }
 
@@ -411,7 +491,10 @@
     if (prev !== nextMode) {
       if (nextMode !== 'minimal') {
         const om = el('overflow-menu');
-        if (om) om.hidden = true;
+        if (om) {
+          om.hidden = true;
+          hideTopLayerPopover(om);
+        }
         el('badge-overflow')?.setAttribute('aria-expanded', 'false');
       }
       syncSpeedBadgeText();
@@ -501,6 +584,7 @@
     hideTopbarActionTooltip(true);
     state.tooltipOpen = true;
     tip.setAttribute('data-visible', 'true');
+    showTopLayerPopover(tip);
     positionContextTooltip();
   }
 
@@ -509,6 +593,7 @@
     if (!tip) return;
     state.tooltipOpen = false;
     tip.setAttribute('data-visible', 'false');
+    hideTopLayerPopover(tip);
   }
 
   let activeTopbarTipKind = null;
@@ -620,6 +705,7 @@
     activeTopbarTipKind = kind;
     syncTopbarActionTooltipContent(kind);
     tip.setAttribute('data-visible', 'true');
+    showTopLayerPopover(tip);
     positionTopbarActionTooltip(anchorEl);
   }
 
@@ -640,6 +726,7 @@
     descEl.textContent = '';
     descEl.hidden = true;
     tip.setAttribute('data-visible', 'true');
+    showTopLayerPopover(tip);
     positionTopbarActionTooltip(anchorEl);
     topbarTipFeedbackTimer = setTimeout(() => {
       hideTopbarActionTooltip(true);
@@ -654,7 +741,9 @@
     }
     isTopbarTipFeedback = false;
     activeTopbarTipKind = null;
-    el('topbar-action-tooltip')?.setAttribute('data-visible', 'false');
+    const tip = el('topbar-action-tooltip');
+    tip?.setAttribute('data-visible', 'false');
+    hideTopLayerPopover(tip);
   }
 
   let elevatedStackAncestor = null;
@@ -662,10 +751,22 @@
   function syncHostStackingElevation(elevate) {
     try {
       if (elevate) {
+        const activeOverlay = !el('panel-tokens')?.hidden
+          ? el('panel-tokens')
+          : (!el('panel')?.hidden
+            ? el('panel')
+            : (!el('overflow-menu')?.hidden ? el('overflow-menu') : null));
+        if (activeOverlay && isTopLayerPopoverOpen(activeOverlay)) {
+          if (elevatedStackAncestor?.style) {
+            elevatedStackAncestor.style.zIndex = '';
+            elevatedStackAncestor = null;
+          }
+          return;
+        }
         const z0 = host.closest?.('div.relative.z-0');
         if (z0?.style) {
           elevatedStackAncestor = z0;
-          z0.style.zIndex = '40';
+          z0.style.zIndex = '2147483000';
         }
       } else if (elevatedStackAncestor?.style) {
         elevatedStackAncestor.style.zIndex = '';
