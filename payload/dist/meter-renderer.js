@@ -558,6 +558,9 @@
         opacity:0;
         transform:translateY(2px);
       }
+      .heat-popover[popover]:popover-open{
+        opacity:0;
+      }
     }
 
     /* 上下文悬停信息气泡（严格还原参考图三层结构） */
@@ -5349,6 +5352,33 @@
     }
   }
 
+  function isColorPickerActivelyOpen(node) {
+    return Boolean(
+      node &&
+      !node.hidden &&
+      node.getAttribute?.('data-closing') !== 'true' &&
+      !node.classList?.contains?.('is-closing')
+    );
+  }
+
+  function hasDetachedOpenTopLayerPopover() {
+    const pContext = el('panel');
+    if (pContext && !pContext.hidden && supportsTopLayerPopover(pContext) && !isTopLayerPopoverOpen(pContext)) return true;
+    const pTokens = el('panel-tokens');
+    if (pTokens && !pTokens.hidden && supportsTopLayerPopover(pTokens) && !isTopLayerPopoverOpen(pTokens)) return true;
+    const pOverflow = el('overflow-menu');
+    if (pOverflow && !pOverflow.hidden && supportsTopLayerPopover(pOverflow) && !isTopLayerPopoverOpen(pOverflow)) return true;
+    const ctxTip = el('context-tooltip');
+    if (ctxTip && ctxTip.getAttribute?.('data-visible') === 'true' && supportsTopLayerPopover(ctxTip) && !isTopLayerPopoverOpen(ctxTip)) return true;
+    const actionTip = el('topbar-action-tooltip');
+    if (actionTip && actionTip.getAttribute?.('data-visible') === 'true' && supportsTopLayerPopover(actionTip) && !isTopLayerPopoverOpen(actionTip)) return true;
+    const colorPop = el('color-picker-popover');
+    if (isColorPickerActivelyOpen(colorPop) && supportsTopLayerPopover(colorPop) && !isTopLayerPopoverOpen(colorPop)) return true;
+    const hPop = el('heat-pop');
+    if (hPop && hPop.style?.opacity === '1' && supportsTopLayerPopover(hPop) && !isTopLayerPopoverOpen(hPop)) return true;
+    return false;
+  }
+
   function repromoteOpenTopLayerPopovers() {
     const pContext = el('panel');
     const pTokens = el('panel-tokens');
@@ -5362,7 +5392,7 @@
     if (pOverflow && !pOverflow.hidden) showTopLayerPopover(pOverflow);
     if (ctxTip && ctxTip.getAttribute?.('data-visible') === 'true') showTopLayerPopover(ctxTip);
     if (actionTip && actionTip.getAttribute?.('data-visible') === 'true') showTopLayerPopover(actionTip);
-    if (colorPop && !colorPop.hidden) showTopLayerPopover(colorPop);
+    if (isColorPickerActivelyOpen(colorPop)) showTopLayerPopover(colorPop);
     if (hPop && hPop.style?.opacity === '1') showTopLayerPopover(hPop);
   }
 
@@ -5389,7 +5419,6 @@
       } else if (typeof parent.appendChild === 'function') {
         parent.appendChild(host);
       }
-      repromoteOpenTopLayerPopovers();
     }
   }
 
@@ -5943,7 +5972,7 @@
     }
     if (typeof MutationObserver !== 'undefined' && document.body) {
       hostDomObserver = new MutationObserver((mutations) => {
-        if (!host.isConnected || host.getAttribute('data-dock') !== 'flow' || !findHostTitlebar()?.contains?.(host)) {
+        if (!host.isConnected || host.getAttribute('data-dock') !== 'flow' || !findHostTitlebar()?.contains?.(host) || hasDetachedOpenTopLayerPopover()) {
           scheduleLayoutSync();
           return;
         }
@@ -5997,11 +6026,12 @@
       hideTopLayerPopover(pOverflow);
     }
     bOverflow?.setAttribute('aria-expanded', 'false');
+    hidePopover();
 
     if (target === 'tokens') {
       hideContextTooltip();
       hideTopbarActionTooltip(true);
-      closeColorPicker();
+      closeColorPicker(true);
       pContext.hidden = true;
       hideTopLayerPopover(pContext);
       pTokens.hidden = false;
@@ -6022,7 +6052,7 @@
     } else if (target === 'context') {
       hideContextTooltip();
       hideTopbarActionTooltip(true);
-      closeColorPicker();
+      closeColorPicker(true);
       setPlanDetailExpanded(false, { skipReposition: true });
       pTokens.hidden = true;
       hideTopLayerPopover(pTokens);
@@ -6057,8 +6087,7 @@
       bSpeed?.setAttribute('aria-expanded', 'false');
       bCache?.setAttribute('aria-expanded', 'false');
       bTokens.setAttribute('aria-expanded', 'false');
-      closeColorPicker();
-      hidePopover();
+      closeColorPicker(true);
       syncHostStackingElevation(false);
     }
   }

@@ -500,6 +500,9 @@
         opacity:0;
         transform:translateY(2px);
       }
+      .heat-popover[popover]:popover-open{
+        opacity:0;
+      }
     }
 
     /* 上下文悬停信息气泡（严格还原参考图三层结构） */

@@ -9,7 +9,7 @@ const vm = require('node:vm');
 const ROOT = path.resolve(__dirname, '..');
 const { buildRenderer } = require(path.join(ROOT, 'scripts', 'build-renderer.js'));
 
-function createRendererHarness({ supportPopover = true, supportMoveBefore = true } = {}) {
+function createRendererHarness({ supportPopover = true, supportMoveBefore = true, deferTimers = false } = {}) {
   buildRenderer();
   const coreSrc = fs.readFileSync(path.join(ROOT, 'payload', 'dist', 'meter-core.js'), 'utf8');
   const rendererSrc = fs.readFileSync(path.join(ROOT, 'payload', 'dist', 'meter-renderer.js'), 'utf8');
@@ -17,6 +17,7 @@ function createRendererHarness({ supportPopover = true, supportMoveBefore = true
   const topLayer = [];
   const docListeners = new Map();
   const mutationCallbacks = [];
+  const pendingTimers = [];
   let moveBeforeCalls = 0;
 
   class FakeElement {
@@ -312,11 +313,18 @@ function createRendererHarness({ supportPopover = true, supportMoveBefore = true
     parseFloat,
     isNaN,
     isFinite,
-    setTimeout: (fn) => { fn(); return 1; },
+    setTimeout: (fn) => {
+      if (deferTimers) {
+        pendingTimers.push(fn);
+        return pendingTimers.length;
+      }
+      fn();
+      return 1;
+    },
     clearTimeout: () => {},
     setInterval: () => 1,
     clearInterval: () => {},
-    requestAnimationFrame: (fn) => { fn(); return 1; },
+    requestAnimationFrame: (fn) => { fn(); return 0; },
     cancelAnimationFrame: () => {},
     location: { protocol: 'https:', hostname: '127.0.0.1', pathname: '/' },
     navigator: { platform: 'MacIntel', clipboard: { writeText: async () => {} } },
@@ -361,6 +369,7 @@ function createRendererHarness({ supportPopover = true, supportMoveBefore = true
     docListeners,
     FakeElement,
     getMoveBeforeCalls: () => moveBeforeCalls,
+    flushTimers: () => { while (pendingTimers.length) pendingTimers.shift()(); },
     triggerMutation: () => { for (const cb of mutationCallbacks) cb([]); },
   };
 }
@@ -388,6 +397,7 @@ test('template.html and styles.css mark topbar overlays as manual top-layer popo
   assert.match(stylesCss, /\[popover\]::backdrop\{[\s\S]*pointer-events:none/, 'styles.css must keep [popover]::backdrop non-blocking');
   assert.match(stylesCss, /@supports selector\(:popover-open\)/, 'styles.css must hide closed popovers when :popover-open is supported');
   assert.match(stylesCss, /@starting-style\{[\s\S]*\.ag-panel\[popover\]:popover-open/, 'styles.css must keep @starting-style top-level for panel entrance');
+  assert.match(stylesCss, /@starting-style\{[\s\S]*\.heat-popover\[popover\]:popover-open/, 'styles.css must keep @starting-style for heatmap popover fade-in');
 });
 
 test('usage and context panels promote to native Top Layer above split-pane sashes and stack sub-popovers above panels', async () => {
@@ -486,6 +496,72 @@ test('host reparenting preserves open Top Layer overlays via moveBefore or fallb
     'fallback reparenting must re-promote open overlays in exact stacking order'
   );
   hFallback.api.dispose();
+
+  // Case C: synchronous ancestor reparenting (host stays connected inside titlebar, but Chromium evicts popovers)
+  const hAncestor = createRendererHarness({ supportPopover: true, supportMoveBefore: true, deferTimers: true });
+  const pTokensC = hAncestor.shadow.getElementById('panel-tokens');
+  const pickerC = hAncestor.shadow.getElementById('color-picker-popover');
+  pickerC.animate = () => {};
+  await hAncestor.shadow.getElementById('badge-tokens').click();
+  hAncestor.api.openColorPicker('tokenAccent', null, 'Accent');
+  assert.deepEqual(hAncestor.topLayer, [pTokensC, pickerC]);
+
+  const wrapper = new hAncestor.FakeElement('div');
+  hAncestor.body.appendChild(wrapper);
+  wrapper.appendChild(hAncestor.paneWrap);
+  assert.equal(hAncestor.host.isConnected, true);
+  assert.equal(hAncestor.titlebar.contains(hAncestor.host), true);
+  assert.deepEqual(hAncestor.topLayer, [], 'ancestor insertBefore/appendChild evicts open popovers from Top Layer');
+
+  hAncestor.triggerMutation();
+  assert.deepEqual(
+    hAncestor.topLayer,
+    [pTokensC, pickerC],
+    'MutationObserver must detect evicted popovers and re-promote them in stacking order'
+  );
+
+  // Closing color picker (data-closing="true") must not be re-promoted on subsequent ancestor move
+  hAncestor.api.closeColorPicker(false);
+  assert.equal(pickerC.getAttribute('data-closing'), 'true');
+  const wrapper2 = new hAncestor.FakeElement('div');
+  hAncestor.body.appendChild(wrapper2);
+  wrapper2.appendChild(wrapper);
+  hAncestor.triggerMutation();
+  assert.deepEqual(hAncestor.topLayer, [pTokensC], 'closing color picker must not be re-promoted into Top Layer');
+  hAncestor.flushTimers();
+  hAncestor.api.dispose();
+});
+
+test('switching panels immediately demotes heatmap tooltip and color picker without dangling popovers', async () => {
+  const h = createRendererHarness({ supportPopover: true, supportMoveBefore: true, deferTimers: true });
+  const panelTokens = h.shadow.getElementById('panel-tokens');
+  const panelContext = h.shadow.getElementById('panel');
+  const colorPicker = h.shadow.getElementById('color-picker-popover');
+  const heatPop = h.shadow.getElementById('heat-pop');
+  colorPicker.animate = () => {};
+
+  await h.shadow.getElementById('badge-tokens').click();
+  h.api.openColorPicker('tokenAccent', null, 'Accent');
+  heatPop.showPopover();
+  heatPop.style.opacity = '1';
+  assert.deepEqual(h.topLayer, [panelTokens, colorPicker, heatPop]);
+
+  // Switching to #panel must immediately demote both #heat-pop and #color-picker-popover
+  await h.shadow.getElementById('badge').click();
+  assert.equal(panelTokens.hidden, true);
+  assert.equal(panelContext.hidden, false);
+  assert.equal(colorPicker.hidden, true);
+  assert.equal(heatPop.style.opacity, '0');
+  assert.deepEqual(h.topLayer, [panelContext], 'switching to #panel must leave only #panel in Top Layer');
+
+  // Closing #panel while color picker is open must immediately demote both
+  h.api.openColorPicker('panelBg', null, 'Background');
+  assert.deepEqual(h.topLayer, [panelContext, colorPicker]);
+  await h.shadow.getElementById('badge').click();
+  assert.equal(panelContext.hidden, true);
+  assert.equal(colorPicker.hidden, true);
+  assert.deepEqual(h.topLayer, [], 'closing #panel must immediately demote #color-picker-popover too');
+  h.api.dispose();
 });
 
 test('fallback stacking elevation raises div.relative.z-0 above high-z split sashes when Popover API is unavailable', async () => {
