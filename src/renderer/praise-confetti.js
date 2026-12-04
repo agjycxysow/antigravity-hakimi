@@ -8,27 +8,46 @@
   //   渲染轻量物理彩花粒子，播放结束后自动停止 RAF 并移除节点。
   // =========================================================================
   const PRAISE_CONFETTI_STORAGE_KEY = 'ag_praise_confetti_v1';
+  const PRAISE_CONFETTI_STYLE_STORAGE_KEY = 'ag_praise_confetti_style_v1';
   const PRAISE_CONFETTI_STYLE_ID = 'ag-praise-confetti-style';
   const PRAISE_CONFETTI_CANVAS_ID = 'ag-praise-confetti-canvas';
+  const PRAISE_CONCRETE_STYLES = ['confetti', 'sparkles', 'fireworks', 'petals', 'emoji'];
+  const PRAISE_ALLOWED_STYLES = ['random', ...PRAISE_CONCRETE_STYLES];
   const PRAISE_SCAN_DEBOUNCE_MS = 180;
   const PRAISE_COOLDOWN_MS = 4000;
   const PRAISE_ROUTE_SETTLE_MS = 1200;
   const PRAISE_LEAD_LIMIT = 180;
 
   let praiseConfettiEnabled = true;
+  let praiseConfettiStyle = 'confetti';
+
+  function normalizePraiseStyle(raw, fallback = 'confetti') {
+    const val = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+    return PRAISE_ALLOWED_STYLES.includes(val) ? val : fallback;
+  }
 
   (() => {
     const bootUi = (typeof window !== 'undefined' && window.__AGContextMeterSettings?.uiPreferences) || null;
     if (bootUi && typeof bootUi.praiseConfettiEnabled === 'boolean') {
       praiseConfettiEnabled = bootUi.praiseConfettiEnabled;
-      return;
+    } else {
+      try {
+        const saved = localStorage?.getItem(PRAISE_CONFETTI_STORAGE_KEY);
+        if (saved === 'true' || saved === 'false') {
+          praiseConfettiEnabled = saved === 'true';
+        }
+      } catch {}
     }
-    try {
-      const saved = localStorage?.getItem(PRAISE_CONFETTI_STORAGE_KEY);
-      if (saved === 'true' || saved === 'false') {
-        praiseConfettiEnabled = saved === 'true';
-      }
-    } catch {}
+    if (bootUi && typeof bootUi.praiseConfettiStyle === 'string') {
+      praiseConfettiStyle = normalizePraiseStyle(bootUi.praiseConfettiStyle, praiseConfettiStyle);
+    } else {
+      try {
+        const savedStyle = localStorage?.getItem(PRAISE_CONFETTI_STYLE_STORAGE_KEY);
+        if (savedStyle) {
+          praiseConfettiStyle = normalizePraiseStyle(savedStyle, praiseConfettiStyle);
+        }
+      } catch {}
+    }
   })();
 
   const PRAISE_NON_GEMINI_RE = /\b(?:claude|anthropic|sonnet|opus|haiku|gpt(?:-\d[\w.-]*)?|openai|chatgpt|codex|o1|o3|o4|deepseek|qwen|llama|mistral)\b/i;
@@ -113,11 +132,34 @@
     particles: [],
     burstCount: 0,
     lastMatch: null,
-    lastOrigin: null
+    lastOrigin: null,
+    lastResolvedStyle: ''
   };
 
   function isPraiseConfettiEnabled() {
     return Boolean(praiseConfettiEnabled);
+  }
+
+  function getPraiseConfettiStyle() {
+    return praiseConfettiStyle;
+  }
+
+  function resolveEffectivePraiseStyle(explicitStyle = '') {
+    const clean = typeof explicitStyle === 'string' ? explicitStyle.trim().toLowerCase() : '';
+    if (PRAISE_CONCRETE_STYLES.includes(clean)) {
+      pcState.lastResolvedStyle = clean;
+      return clean;
+    }
+    const mode = clean === 'random' ? 'random' : praiseConfettiStyle;
+    if (mode !== 'random' && PRAISE_CONCRETE_STYLES.includes(mode)) {
+      pcState.lastResolvedStyle = mode;
+      return mode;
+    }
+    const pool = PRAISE_CONCRETE_STYLES.filter((s) => s !== pcState.lastResolvedStyle);
+    const list = pool.length > 0 ? pool : PRAISE_CONCRETE_STYLES;
+    const picked = list[Math.floor(Math.random() * list.length)] || 'confetti';
+    pcState.lastResolvedStyle = picked;
+    return picked;
   }
 
   function isGeminiModelCandidate(raw) {
@@ -587,6 +629,7 @@
     cvs.height = Math.round(vh * dpr);
 
     const origin = resolvePhraseOrigin(opts.anchorEl || null, opts.phrase || '', vw, vh);
+    const activeStyle = resolveEffectivePraiseStyle(opts.style || '');
     pcState.lastOrigin = { x: Math.round(origin.x), y: Math.round(origin.y), source: origin.source };
 
     const ctx = typeof cvs.getContext === 'function' ? cvs.getContext('2d') : null;
@@ -595,36 +638,209 @@
       return true;
     }
 
-    // 克制精致的局部微绽放：围绕触发文案向四周轻盈散开约 90~160px 后柔和淡出
-    const palette = ['#60a5fa', '#818cf8', '#c084fc', '#f472b6', '#fbbf24', '#34d399', '#38bdf8'];
-    const total = prefersReduced ? 12 : 34;
-    const shapes = ['ribbon', 'ribbon', 'star', 'star', 'circle', 'rect'];
-
-    for (let i = 0; i < total; i++) {
-      // 均匀角度环 + 轻微随机扰动，避免聚成一团
-      const baseAngle = (i / total) * Math.PI * 2 + (Math.random() - 0.5) * 0.36;
-      const speed = (prefersReduced ? 1.8 : 2.6) + Math.random() * (prefersReduced ? 2.2 : 4.2);
-      const lift = 1.4 + Math.random() * 2.1;
+    // 按选定风格在触发文案附近生成克制局部粒子
+    if (activeStyle === 'sparkles') {
+      // 风格 2: Gemini 星芒闪烁（柔和扩散光环 + 四角星烁动上浮）
+      const starPalette = ['#e0f2fe', '#93c5fd', '#a5b4fc', '#c4b5fd', '#fde68a', '#ffffff'];
       pcState.particles.push({
-        x: origin.x + (Math.random() - 0.5) * origin.spanX * 2,
-        y: origin.y + (Math.random() - 0.5) * origin.spanY * 2,
-        vx: Math.cos(baseAngle) * speed,
-        vy: Math.sin(baseAngle) * speed - lift,
-        gravity: prefersReduced ? 0.08 : (0.12 + Math.random() * 0.06),
-        drag: 0.946 + Math.random() * 0.016,
-        w: 4.5 + Math.random() * 4.2,
-        h: 2.6 + Math.random() * 2.8,
-        color: palette[i % palette.length],
-        shape: shapes[i % shapes.length],
-        rot: Math.random() * Math.PI * 2,
-        vRot: (Math.random() - 0.5) * 0.22,
-        tilt: Math.random() * Math.PI * 2,
-        vTilt: 0.1 + Math.random() * 0.12,
-        swayAmp: 0.18 + Math.random() * 0.32,
-        swayPhase: Math.random() * Math.PI * 2,
+        kind: 'ring',
+        x: origin.x,
+        y: origin.y,
+        r: 10,
+        maxR: prefersReduced ? 44 : 64,
+        color: '#93c5fd',
         life: 0,
-        maxLife: (prefersReduced ? 46 : 62) + Math.floor(Math.random() * 24)
+        maxLife: prefersReduced ? 24 : 34
       });
+      const count = prefersReduced ? 10 : 22;
+      for (let i = 0; i < count; i++) {
+        const angle = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+        const dist = 14 + Math.random() * (prefersReduced ? 36 : 68);
+        pcState.particles.push({
+          kind: 'sparkle',
+          x: origin.x + Math.cos(angle) * dist * 1.18,
+          y: origin.y + Math.sin(angle) * dist * 0.72,
+          vx: Math.cos(angle) * (0.25 + Math.random() * 0.55),
+          vy: -0.35 - Math.random() * 0.85,
+          size: 3.4 + Math.random() * 4.8,
+          color: starPalette[i % starPalette.length],
+          rot: (Math.random() - 0.5) * 0.45,
+          vRot: (Math.random() - 0.5) * 0.04,
+          twinklePhase: Math.random() * Math.PI * 2,
+          twinkleSpeed: 0.24 + Math.random() * 0.18,
+          life: 0,
+          delay: Math.floor(Math.random() * 10),
+          maxLife: (prefersReduced ? 42 : 58) + Math.floor(Math.random() * 24)
+        });
+      }
+    } else if (activeStyle === 'fireworks') {
+      // 风格 3: 精致微烟花（双层星环 + 短拖尾星雨）
+      const innerColors = ['#fef08a', '#fbbf24', '#fda4af', '#fed7aa'];
+      const outerColors = ['#60a5fa', '#c084fc', '#38bdf8', '#f472b6', '#34d399', '#fbbf24'];
+      const fy = Math.max(44, origin.y - 10);
+      pcState.particles.push({
+        kind: 'ring',
+        x: origin.x,
+        y: fy,
+        r: 4,
+        maxR: prefersReduced ? 30 : 44,
+        color: '#fde68a',
+        life: 0,
+        maxLife: 20
+      });
+      const innerN = prefersReduced ? 6 : 10;
+      const outerN = prefersReduced ? 8 : 18;
+      for (let i = 0; i < innerN; i++) {
+        const a = (i / innerN) * Math.PI * 2 + (Math.random() - 0.5) * 0.18;
+        const sp = 1.9 + Math.random() * 1.5;
+        pcState.particles.push({
+          kind: 'spark',
+          x: origin.x,
+          y: fy,
+          vx: Math.cos(a) * sp,
+          vy: Math.sin(a) * sp - 0.4,
+          gravity: 0.085,
+          drag: 0.942,
+          size: 2.1 + Math.random() * 1.1,
+          color: innerColors[i % innerColors.length],
+          trail: [],
+          life: 0,
+          maxLife: (prefersReduced ? 36 : 48) + Math.floor(Math.random() * 14)
+        });
+      }
+      for (let i = 0; i < outerN; i++) {
+        const a = (i / outerN) * Math.PI * 2 + (Math.random() - 0.5) * 0.22;
+        const sp = (prefersReduced ? 2.8 : 3.6) + Math.random() * 2.4;
+        pcState.particles.push({
+          kind: 'spark',
+          x: origin.x,
+          y: fy,
+          vx: Math.cos(a) * sp,
+          vy: Math.sin(a) * sp - 0.65,
+          gravity: 0.105,
+          drag: 0.948,
+          size: 2.4 + Math.random() * 1.3,
+          color: outerColors[i % outerColors.length],
+          trail: [],
+          life: 0,
+          maxLife: (prefersReduced ? 44 : 58) + Math.floor(Math.random() * 18)
+        });
+      }
+    } else if (activeStyle === 'petals') {
+      // 风格 4: 樱瓣飘落（柔和贝塞尔花瓣随微风轻盈摇曳飘散）
+      const petalPalette = ['#fbcfe8', '#f9a8d4', '#fde2e4', '#e9d5ff', '#ffe4e6', '#fecdd3'];
+      const count = prefersReduced ? 10 : 22;
+      for (let i = 0; i < count; i++) {
+        const a = -Math.PI * 0.88 + (i / Math.max(1, count - 1)) * Math.PI * 0.76 + (Math.random() - 0.5) * 0.35;
+        const sp = 1.6 + Math.random() * 2.8;
+        pcState.particles.push({
+          kind: 'petal',
+          x: origin.x + (Math.random() - 0.5) * origin.spanX * 2.4,
+          y: origin.y + (Math.random() - 0.5) * 18,
+          vx: Math.cos(a) * sp + (Math.random() - 0.35) * 0.7,
+          vy: Math.sin(a) * sp - 0.5,
+          gravity: 0.055 + Math.random() * 0.035,
+          drag: 0.962 + Math.random() * 0.012,
+          wind: 0.16 + Math.random() * 0.26,
+          w: 5.5 + Math.random() * 4.2,
+          h: 3.8 + Math.random() * 2.8,
+          color: petalPalette[i % petalPalette.length],
+          rot: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 0.1,
+          tilt: Math.random() * Math.PI * 2,
+          vTilt: 0.08 + Math.random() * 0.08,
+          swayAmp: 0.55 + Math.random() * 0.55,
+          swayPhase: Math.random() * Math.PI * 2,
+          life: 0,
+          maxLife: (prefersReduced ? 56 : 82) + Math.floor(Math.random() * 28)
+        });
+      }
+    } else if (activeStyle === 'emoji') {
+      // 风格 5: 欢呼表情气泡（轻盈弹出的庆祝 Emoji + 微星点点缀）
+      const glyphs = ['🎉', '✨', '👏', '🌟', '🥳', '💯'];
+      const emojiCount = prefersReduced ? 5 : 9;
+      for (let i = 0; i < emojiCount; i++) {
+        const spread = emojiCount > 1 ? ((i / (emojiCount - 1)) - 0.5) * 2 : 0;
+        const angle = -Math.PI / 2 + spread * 1.05 + (Math.random() - 0.5) * 0.25;
+        const sp = 2.0 + Math.random() * 2.5;
+        pcState.particles.push({
+          kind: 'emoji',
+          glyph: glyphs[i % glyphs.length],
+          x: origin.x + spread * Math.max(26, origin.spanX * 1.4) + (Math.random() - 0.5) * 14,
+          y: origin.y + (Math.random() - 0.5) * 10,
+          vx: Math.cos(angle) * sp * 0.85,
+          vy: Math.sin(angle) * sp - 0.8,
+          gravity: 0.055,
+          drag: 0.955,
+          fontSize: 13 + Math.random() * 5,
+          rot: (Math.random() - 0.5) * 0.3,
+          vRot: (Math.random() - 0.5) * 0.025,
+          swayAmp: 0.24 + Math.random() * 0.28,
+          swayPhase: Math.random() * Math.PI * 2,
+          life: 0,
+          delay: Math.floor(i * 1.5),
+          maxLife: (prefersReduced ? 48 : 66) + Math.floor(Math.random() * 18)
+        });
+      }
+      const dotPalette = ['#60a5fa', '#fbbf24', '#f472b6', '#c084fc', '#34d399'];
+      const dotCount = prefersReduced ? 6 : 14;
+      for (let i = 0; i < dotCount; i++) {
+        const a = (i / dotCount) * Math.PI * 2 + (Math.random() - 0.5) * 0.35;
+        const sp = 2.1 + Math.random() * 3.0;
+        pcState.particles.push({
+          kind: 'confetti',
+          x: origin.x + (Math.random() - 0.5) * origin.spanX * 1.5,
+          y: origin.y + (Math.random() - 0.5) * 10,
+          vx: Math.cos(a) * sp,
+          vy: Math.sin(a) * sp - 1.0,
+          gravity: 0.1,
+          drag: 0.946,
+          w: 4 + Math.random() * 3,
+          h: 2.4,
+          color: dotPalette[i % dotPalette.length],
+          shape: i % 2 === 0 ? 'star' : 'circle',
+          rot: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 0.16,
+          tilt: Math.random() * Math.PI * 2,
+          vTilt: 0.1,
+          swayAmp: 0.15,
+          swayPhase: Math.random() * Math.PI * 2,
+          life: 0,
+          maxLife: 46 + Math.floor(Math.random() * 18)
+        });
+      }
+    } else {
+      // 风格 1 (默认): 彩纸微绽
+      const palette = ['#60a5fa', '#818cf8', '#c084fc', '#f472b6', '#fbbf24', '#34d399', '#38bdf8'];
+      const total = prefersReduced ? 12 : 34;
+      const shapes = ['ribbon', 'ribbon', 'star', 'star', 'circle', 'rect'];
+
+      for (let i = 0; i < total; i++) {
+        const baseAngle = (i / total) * Math.PI * 2 + (Math.random() - 0.5) * 0.36;
+        const speed = (prefersReduced ? 1.8 : 2.6) + Math.random() * (prefersReduced ? 2.2 : 4.2);
+        const lift = 1.4 + Math.random() * 2.1;
+        pcState.particles.push({
+          kind: 'confetti',
+          x: origin.x + (Math.random() - 0.5) * origin.spanX * 2,
+          y: origin.y + (Math.random() - 0.5) * origin.spanY * 2,
+          vx: Math.cos(baseAngle) * speed,
+          vy: Math.sin(baseAngle) * speed - lift,
+          gravity: prefersReduced ? 0.08 : (0.12 + Math.random() * 0.06),
+          drag: 0.946 + Math.random() * 0.016,
+          w: 4.5 + Math.random() * 4.2,
+          h: 2.6 + Math.random() * 2.8,
+          color: palette[i % palette.length],
+          shape: shapes[i % shapes.length],
+          rot: Math.random() * Math.PI * 2,
+          vRot: (Math.random() - 0.5) * 0.22,
+          tilt: Math.random() * Math.PI * 2,
+          vTilt: 0.1 + Math.random() * 0.12,
+          swayAmp: 0.18 + Math.random() * 0.32,
+          swayPhase: Math.random() * Math.PI * 2,
+          life: 0,
+          maxLife: (prefersReduced ? 46 : 62) + Math.floor(Math.random() * 24)
+        });
+      }
     }
 
     if (pcState.rafId) return true;
@@ -645,6 +861,15 @@
       c.fill();
     };
 
+    const drawPetal = (c, w, h) => {
+      c.beginPath();
+      c.moveTo(0, -h * 0.5);
+      c.bezierCurveTo(w * 0.55, -h * 0.95, w * 0.9, h * 0.25, 0, h * 0.72);
+      c.bezierCurveTo(-w * 0.9, h * 0.25, -w * 0.55, -h * 0.95, 0, -h * 0.5);
+      c.closePath();
+      c.fill();
+    };
+
     let lastTs = 0;
     const step = (ts) => {
       if (state.disposed) {
@@ -660,9 +885,147 @@
 
       const alive = [];
       for (const p of pcState.particles) {
+        if (p.delay && p.delay > 0) {
+          p.delay -= dt;
+          alive.push(p);
+          continue;
+        }
         p.life += dt;
-        if (p.life >= p.maxLife || p.y > vh + 32) continue;
+        if (p.life >= p.maxLife || p.y > vh + 40) continue;
 
+        if (p.kind === 'ring') {
+          const progress = p.life / p.maxLife;
+          const eased = 1 - Math.pow(1 - progress, 3);
+          const curR = p.r + (p.maxR - p.r) * eased;
+          const alpha = Math.max(0, (1 - progress) * 0.42);
+          if (alpha > 0.01) {
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.strokeStyle = p.color;
+            ctx.lineWidth = Math.max(0.8, 2.2 * (1 - progress));
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, curR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+          }
+          alive.push(p);
+          continue;
+        }
+
+        if (p.kind === 'sparkle') {
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vx *= Math.pow(0.96, dt);
+          p.rot += p.vRot * dt;
+          p.twinklePhase += p.twinkleSpeed * dt;
+          const progress = p.life / p.maxLife;
+          const env = progress < 0.2 ? (progress / 0.2) : (progress > 0.62 ? Math.max(0, 1 - (progress - 0.62) / 0.38) : 1);
+          const twinkle = 0.48 + 0.52 * Math.abs(Math.sin(p.twinklePhase));
+          const alpha = env * twinkle;
+          if (alpha > 0.01) {
+            const sc = 0.55 + 0.55 * twinkle;
+            ctx.save();
+            ctx.translate(p.x, p.y);
+            ctx.rotate(p.rot);
+            ctx.globalAlpha = alpha * 0.28;
+            ctx.fillStyle = p.color;
+            drawStar(ctx, p.size * sc * 1.45);
+            ctx.globalAlpha = alpha;
+            drawStar(ctx, p.size * sc);
+            ctx.restore();
+          }
+          alive.push(p);
+          continue;
+        }
+
+        if (p.kind === 'spark') {
+          p.trail.push({ x: p.x, y: p.y });
+          if (p.trail.length > 6) p.trail.shift();
+          const dragPow = Math.pow(p.drag, dt);
+          p.vx *= dragPow;
+          p.vy = p.vy * dragPow + p.gravity * dt;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          const progress = p.life / p.maxLife;
+          const flicker = progress > 0.55 ? (0.65 + 0.35 * Math.sin(p.life * 1.7)) : 1;
+          const alpha = Math.max(0, (1 - Math.pow(progress, 1.6)) * flicker);
+          if (alpha > 0.01) {
+            ctx.save();
+            ctx.strokeStyle = p.color;
+            ctx.lineCap = 'round';
+            for (let tIdx = 1; tIdx < p.trail.length; tIdx++) {
+              const segFrac = tIdx / p.trail.length;
+              ctx.globalAlpha = alpha * segFrac * 0.55;
+              ctx.lineWidth = Math.max(0.7, p.size * segFrac * 0.85);
+              ctx.beginPath();
+              ctx.moveTo(p.trail[tIdx - 1].x, p.trail[tIdx - 1].y);
+              ctx.lineTo(p.trail[tIdx].x, p.trail[tIdx].y);
+              ctx.stroke();
+            }
+            ctx.globalAlpha = alpha;
+            ctx.fillStyle = p.color;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.size * 0.55, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
+          alive.push(p);
+          continue;
+        }
+
+        if (p.kind === 'petal') {
+          const dragPow = Math.pow(p.drag, dt);
+          p.vx *= dragPow;
+          p.vy = p.vy * dragPow + p.gravity * dt;
+          p.tilt += p.vTilt * dt;
+          p.rot += p.vRot * dt;
+          p.x += (p.vx + p.wind + Math.sin(p.tilt + p.swayPhase) * p.swayAmp) * dt;
+          p.y += p.vy * dt;
+          const fadeStart = p.maxLife * 0.6;
+          const alpha = p.life > fadeStart ? Math.max(0, 1 - (p.life - fadeStart) / (p.maxLife - fadeStart)) * 0.9 : 0.9;
+          if (alpha > 0.01) {
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.translate(p.x, p.y);
+            ctx.rotate(p.rot);
+            ctx.scale(0.65 + 0.35 * Math.abs(Math.sin(p.tilt)), 0.45 + 0.55 * Math.abs(Math.cos(p.tilt)));
+            ctx.fillStyle = p.color;
+            drawPetal(ctx, p.w, p.h);
+            ctx.restore();
+          }
+          alive.push(p);
+          continue;
+        }
+
+        if (p.kind === 'emoji') {
+          const dragPow = Math.pow(p.drag, dt);
+          p.vx *= dragPow;
+          p.vy = p.vy * dragPow + p.gravity * dt;
+          p.rot += p.vRot * dt;
+          p.x += (p.vx + Math.sin(p.life * 0.14 + p.swayPhase) * p.swayAmp) * dt;
+          p.y += p.vy * dt;
+          const progress = p.life / p.maxLife;
+          const popScale = p.life < 9
+            ? (0.25 + (p.life / 9) * 0.9)
+            : (p.life < 16 ? (1.15 - ((p.life - 9) / 7) * 0.15) : 1);
+          const alpha = progress > 0.62 ? Math.max(0, 1 - (progress - 0.62) / 0.38) : 0.96;
+          if (alpha > 0.01 && typeof ctx.fillText === 'function') {
+            ctx.save();
+            ctx.globalAlpha = alpha;
+            ctx.translate(p.x, p.y);
+            ctx.rotate(p.rot);
+            ctx.scale(popScale, popScale);
+            ctx.font = `${Math.round(p.fontSize)}px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(p.glyph, 0, 0);
+            ctx.restore();
+          }
+          alive.push(p);
+          continue;
+        }
+
+        // 默认 confetti 粒子
         const dragPow = Math.pow(p.drag, dt);
         p.vx *= dragPow;
         p.vy = p.vy * dragPow + p.gravity * dt;
@@ -875,9 +1238,44 @@
       toggleBtn.setAttribute('data-checked', String(enabled));
     }
     if (badge) {
-      badge.textContent = enabled ? t('settings.praiseConfetti.badgeOn') : t('settings.praiseConfetti.badgeOff');
-      badge.className = enabled ? 'key-pill pill-ok' : 'key-pill pill-muted';
+      if (!enabled) {
+        badge.textContent = t('settings.praiseConfetti.badgeOff');
+        badge.className = 'key-pill pill-muted';
+      } else {
+        const styleLbl = t(`settings.praiseConfetti.style.${praiseConfettiStyle}`);
+        badge.textContent = `${t('settings.praiseConfetti.badgeOn')} · ${styleLbl}`;
+        badge.className = 'key-pill pill-ok';
+      }
     }
+    for (const styleKey of PRAISE_ALLOWED_STYLES) {
+      const btn = el(`btn-praise-style-${styleKey}`);
+      if (!btn) continue;
+      const isSelected = praiseConfettiStyle === styleKey;
+      btn.setAttribute('aria-pressed', String(isSelected));
+      if (btn.classList?.toggle) btn.classList.toggle('is-active', isSelected);
+    }
+  }
+
+  function setPraiseConfettiStyle(nextStyle, persist = true) {
+    const val = normalizePraiseStyle(nextStyle, praiseConfettiStyle);
+    praiseConfettiStyle = val;
+    if (persist) {
+      userActionSeq++;
+      try { localStorage?.setItem(PRAISE_CONFETTI_STYLE_STORAGE_KEY, val); } catch {}
+      try {
+        if (typeof window !== 'undefined' && window.__AGContextMeterSettings && typeof window.__AGContextMeterSettings === 'object') {
+          window.__AGContextMeterSettings.uiPreferences = {
+            ...(window.__AGContextMeterSettings.uiPreferences || {}),
+            praiseConfettiStyle: val
+          };
+        }
+      } catch {}
+      if (typeof saveSettingsPayloadBridge === 'function') {
+        void saveSettingsPayloadBridge({ uiPreferences: { praiseConfettiStyle: val } });
+      }
+    }
+    renderPraiseConfettiSettingsUI();
+    return val;
   }
 
   function setPraiseConfettiEnabled(nextEnabled, persist = true) {
@@ -908,13 +1306,20 @@
   }
 
   function hydratePraiseConfettiPref(uiPrefs) {
-    if (!uiPrefs || typeof uiPrefs !== 'object' || typeof uiPrefs.praiseConfettiEnabled !== 'boolean') {
-      return false;
+    if (!uiPrefs || typeof uiPrefs !== 'object') return false;
+    let changed = false;
+    if (typeof uiPrefs.praiseConfettiEnabled === 'boolean') {
+      if (uiPrefs.praiseConfettiEnabled !== praiseConfettiEnabled) changed = true;
+      praiseConfettiEnabled = uiPrefs.praiseConfettiEnabled;
+      try { localStorage?.setItem(PRAISE_CONFETTI_STORAGE_KEY, String(praiseConfettiEnabled)); } catch {}
     }
-    const changed = uiPrefs.praiseConfettiEnabled !== praiseConfettiEnabled;
-    praiseConfettiEnabled = uiPrefs.praiseConfettiEnabled;
-    try { localStorage?.setItem(PRAISE_CONFETTI_STORAGE_KEY, String(praiseConfettiEnabled)); } catch {}
-    renderPraiseConfettiSettingsUI();
+    if (typeof uiPrefs.praiseConfettiStyle === 'string') {
+      const nextStyle = normalizePraiseStyle(uiPrefs.praiseConfettiStyle, praiseConfettiStyle);
+      if (nextStyle !== praiseConfettiStyle) changed = true;
+      praiseConfettiStyle = nextStyle;
+      try { localStorage?.setItem(PRAISE_CONFETTI_STYLE_STORAGE_KEY, praiseConfettiStyle); } catch {}
+    }
+    if (changed) renderPraiseConfettiSettingsUI();
     return changed;
   }
 
@@ -927,6 +1332,19 @@
         e?.preventDefault?.();
         setPraiseConfettiEnabled(!praiseConfettiEnabled, true);
       });
+    }
+    for (const styleKey of PRAISE_ALLOWED_STYLES) {
+      const styleBtn = el(`btn-praise-style-${styleKey}`);
+      if (styleBtn && !styleBtn._praiseStyleBound) {
+        styleBtn._praiseStyleBound = true;
+        styleBtn.addEventListener('click', (e) => {
+          e?.preventDefault?.();
+          setPraiseConfettiStyle(styleKey, true);
+          if (praiseConfettiEnabled) {
+            launchPraiseConfetti({ force: true, anchorEl: styleBtn, style: styleKey });
+          }
+        });
+      }
     }
     const testBtn = el('btn-test-praise-confetti');
     if (testBtn && !testBtn._praiseConfettiBound) {

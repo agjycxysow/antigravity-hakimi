@@ -154,10 +154,13 @@ function mountPraiseHarness({
         beginPath() {},
         moveTo() {},
         lineTo() {},
+        bezierCurveTo() {},
         closePath() {},
         arc() {},
         fill() { self.drawOps += 1; },
+        stroke() { self.drawOps += 1; },
         fillRect() { self.drawOps += 1; },
+        fillText() { self.drawOps += 1; },
       };
     }
 
@@ -610,7 +613,7 @@ test('settings card starts collapsed, persists toggle in uiPreferences, supports
 
     assert.equal(card.getAttribute('data-collapsed'), 'true', 'praise-confetti-card must start collapsed');
     assert.equal(toggleBtn.getAttribute('aria-checked'), 'true');
-    assert.equal(badge.textContent, '已开启');
+    assert.equal(badge.textContent, '已开启 · 彩纸');
 
     // Auto burst is suppressed under prefers-reduced-motion: reduce, while manual preview still works
     assert.equal(h.api.triggerPraiseConfettiForTest(), false, 'auto burst must respect prefers-reduced-motion');
@@ -656,6 +659,64 @@ test('burst anchors near the matched praise phrase via Range and uses a restrain
     assert.equal(rangeEnd, 6);
     assert.deepEqual({ ...st.lastOrigin }, { x: 352, y: 219, source: 'phrase-range' });
     assert.equal(st.particleCount, 34, 'standard burst must stay restrained (34 particles)');
+  } finally {
+    h.api.dispose();
+  }
+});
+
+test('supports 5 distinct effect styles, anti-repeat random mode, and settings UI persistence', async () => {
+  const h = mountPraiseHarness({ savedUiPrefs: { praiseConfettiEnabled: true, praiseConfettiStyle: 'confetti' } });
+  try {
+    const styles = ['confetti', 'sparkles', 'fireworks', 'petals', 'emoji'];
+    const badge = h.shadow.getElementById('praise-confetti-badge');
+
+    // 1. Clicking each style button selects, persists, updates badge, and previews cleanly
+    for (const styleKey of styles) {
+      const btn = h.shadow.getElementById(`btn-praise-style-${styleKey}`);
+      assert.ok(btn, `expected style button for ${styleKey}`);
+      await btn.click();
+
+      const st = h.api.getPraiseConfettiStateForTest();
+      assert.equal(st.style, styleKey);
+      assert.equal(st.lastStyle, styleKey);
+      assert.equal(btn.getAttribute('aria-pressed'), 'true');
+      assert.ok(st.particleCount > 0, `${styleKey} must spawn particles`);
+      assert.ok(
+        h.savedPayloads.some((p) => p?.uiPreferences?.praiseConfettiStyle === styleKey),
+        `selecting ${styleKey} must persist uiPreferences.praiseConfettiStyle`
+      );
+
+      // Step RAF frames through draw and auto-cleanup
+      const cvs = h.body.getElementById('ag-praise-confetti-canvas');
+      let ts = 16;
+      for (let i = 0; i < 180 && h.rafQueue.length > 0; i++) {
+        const fn = h.rafQueue.shift();
+        ts += 16.7;
+        fn(ts);
+      }
+      assert.ok(cvs.drawOps > 0, `${styleKey} must execute canvas draw operations`);
+      assert.equal(h.api.getPraiseConfettiStateForTest().hasCanvas, false, `${styleKey} must auto-cleanup canvas`);
+    }
+
+    // 2. Random mode avoids immediate back-to-back repeats across consecutive triggers
+    const randomBtn = h.shadow.getElementById('btn-praise-style-random');
+    await randomBtn.click();
+    assert.equal(h.api.getPraiseConfettiStateForTest().style, 'random');
+    assert.equal(badge.textContent, '已开启 · 随机');
+
+    let prev = h.api.getPraiseConfettiStateForTest().lastStyle;
+    const seen = new Set([prev]);
+    for (let i = 0; i < 12; i++) {
+      // Drain previous RAF
+      h.rafQueue.length = 0;
+      h.api.triggerPraiseConfettiForTest({ force: true });
+      const cur = h.api.getPraiseConfettiStateForTest().lastStyle;
+      assert.ok(styles.includes(cur), `random style must be valid concrete style, got ${cur}`);
+      assert.notEqual(cur, prev, 'random mode must not repeat the exact same style back-to-back');
+      seen.add(cur);
+      prev = cur;
+    }
+    assert.ok(seen.size >= 2, 'random mode should rotate across multiple distinct styles');
   } finally {
     h.api.dispose();
   }

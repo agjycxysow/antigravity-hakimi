@@ -1376,7 +1376,8 @@
             hiddenModels: typeof getHiddenModelsList === 'function' ? getHiddenModelsList() : [],
             ...(typeof getConvActionPrefs === 'function' ? getConvActionPrefs() : {}),
             quotaLocalShareEnabled: typeof isQuotaLocalShareEnabled === 'function' ? isQuotaLocalShareEnabled() : false,
-            praiseConfettiEnabled: typeof isPraiseConfettiEnabled === 'function' ? isPraiseConfettiEnabled() : true
+            praiseConfettiEnabled: typeof isPraiseConfettiEnabled === 'function' ? isPraiseConfettiEnabled() : true,
+            praiseConfettiStyle: typeof getPraiseConfettiStyle === 'function' ? getPraiseConfettiStyle() : 'confetti'
           }
         };
       }
@@ -2258,8 +2259,11 @@
     analyzePraiseConfettiForTest: (input) => analyzePraiseSignal(input),
     triggerPraiseConfettiForTest: (opts) => launchPraiseConfetti(opts),
     setPraiseConfettiEnabledForTest: (val, persist) => setPraiseConfettiEnabled(val, persist),
+    setPraiseConfettiStyleForTest: (style, persist) => setPraiseConfettiStyle(style, persist),
     getPraiseConfettiStateForTest: () => ({
       enabled: isPraiseConfettiEnabled(),
+      style: getPraiseConfettiStyle(),
+      lastStyle: pcState.lastResolvedStyle,
       burstCount: pcState.burstCount,
       lastMatch: pcState.lastMatch,
       lastOrigin: pcState.lastOrigin,
