@@ -266,6 +266,7 @@
   /* @INSERT_CODE_BLOCK_RUNNER_MODULE */
   /* @INSERT_MODEL_VISIBILITY_MODULE */
   /* @INSERT_CONVERSATION_ACTIONS_MODULE */
+  /* @INSERT_PRAISE_CONFETTI_MODULE */
 
   function renderPlanDetail(ps) {
     if (!ps) return;
@@ -1352,6 +1353,9 @@
         if (typeof hydrateQuotaLocalSharePref === 'function') {
           hydrateQuotaLocalSharePref(settingsRes.uiPreferences);
         }
+        if (typeof hydratePraiseConfettiPref === 'function') {
+          hydratePraiseConfettiPref(settingsRes.uiPreferences);
+        }
       } else {
         try {
           const localLang = localStorage?.getItem('ag_panel_language');
@@ -1371,7 +1375,8 @@
             quotaDisplayMode,
             hiddenModels: typeof getHiddenModelsList === 'function' ? getHiddenModelsList() : [],
             ...(typeof getConvActionPrefs === 'function' ? getConvActionPrefs() : {}),
-            quotaLocalShareEnabled: typeof isQuotaLocalShareEnabled === 'function' ? isQuotaLocalShareEnabled() : false
+            quotaLocalShareEnabled: typeof isQuotaLocalShareEnabled === 'function' ? isQuotaLocalShareEnabled() : false,
+            praiseConfettiEnabled: typeof isPraiseConfettiEnabled === 'function' ? isPraiseConfettiEnabled() : true
           }
         };
       }
@@ -2250,6 +2255,17 @@
     restoreSettingsForTest: () => restoreSettingsFromHost(),
     translateForTest: (key, vars) => t(key, vars),
     applyStaticTranslationsForTest: (rootNode) => applyStaticPanelTranslations(rootNode),
+    analyzePraiseConfettiForTest: (input) => analyzePraiseSignal(input),
+    triggerPraiseConfettiForTest: (opts) => launchPraiseConfetti(opts),
+    setPraiseConfettiEnabledForTest: (val, persist) => setPraiseConfettiEnabled(val, persist),
+    getPraiseConfettiStateForTest: () => ({
+      enabled: isPraiseConfettiEnabled(),
+      burstCount: pcState.burstCount,
+      lastMatch: pcState.lastMatch,
+      activeRoute: pcState.activeRoute,
+      hasCanvas: Boolean(pcState.canvasEl && pcState.canvasEl.isConnected !== false)
+    }),
+    scanPraiseConfettiForTest: (nodes) => scanPraiseConfettiTargets(nodes),
     snapshot: () => ({ route: state.route, count: state.count, latest: state.latest, requestError: state.requestError, layoutMode: state.layoutMode, sessionCalls: state.sessionCalls }),
     dispose() {
       state.disposed = true;
@@ -2284,6 +2300,7 @@
       if (typeof disposeCodeBlockRunner === 'function') disposeCodeBlockRunner();
       if (typeof disposeModelVisibility === 'function') disposeModelVisibility();
       if (typeof disposeConversationActions === 'function') disposeConversationActions();
+      if (typeof disposePraiseConfetti === 'function') disposePraiseConfetti();
       try { if (typeof unsubscribeHakimiUpgradeChanged === 'function') unsubscribeHakimiUpgradeChanged(); } catch {}
       host.remove();
     }
@@ -2302,6 +2319,7 @@
   if (typeof initCodeBlockRunner === 'function') initCodeBlockRunner();
   if (typeof initModelVisibility === 'function') initModelVisibility();
   if (typeof initConversationActions === 'function') initConversationActions();
+  if (typeof initPraiseConfetti === 'function') initPraiseConfetti();
   if (typeof renderQuotaCycleSettingsUI === 'function') renderQuotaCycleSettingsUI();
   tick();
 })();
