@@ -2262,6 +2262,8 @@
       enabled: isPraiseConfettiEnabled(),
       burstCount: pcState.burstCount,
       lastMatch: pcState.lastMatch,
+      lastOrigin: pcState.lastOrigin,
+      particleCount: pcState.particles.length,
       activeRoute: pcState.activeRoute,
       hasCanvas: Boolean(pcState.canvasEl && pcState.canvasEl.isConnected !== false)
     }),

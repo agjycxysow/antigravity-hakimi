@@ -631,3 +631,32 @@ test('settings card starts collapsed, persists toggle in uiPreferences, supports
     h.api.dispose();
   }
 });
+
+test('burst anchors near the matched praise phrase via Range and uses a restrained particle count', () => {
+  const h = mountPraiseHarness();
+  try {
+    let rangeStart = -1;
+    let rangeEnd = -1;
+    h.doc.createRange = () => ({
+      setStart(_node, offset) { rangeStart = offset; },
+      setEnd(_node, offset) { rangeEnd = offset; },
+      getBoundingClientRect() {
+        return { left: 320, top: 210, width: 64, height: 20, right: 384, bottom: 230 };
+      },
+    });
+
+    const prose = new h.FakeElement('div');
+    prose.className = 'prose';
+    prose.children.push({ nodeType: 3, nodeValue: '哈哈，太棒了！你说的极其正确！' });
+    prose.rect = { left: 260, top: 196, width: 520, height: 80, right: 780, bottom: 276 };
+
+    assert.equal(h.api.triggerPraiseConfettiForTest({ force: true, anchorEl: prose, phrase: '太棒了' }), true);
+    const st = h.api.getPraiseConfettiStateForTest();
+    assert.equal(rangeStart, 3);
+    assert.equal(rangeEnd, 6);
+    assert.deepEqual({ ...st.lastOrigin }, { x: 352, y: 219, source: 'phrase-range' });
+    assert.equal(st.particleCount, 34, 'standard burst must stay restrained (34 particles)');
+  } finally {
+    h.api.dispose();
+  }
+});

@@ -13949,7 +13949,8 @@
     canvasEl: null,
     particles: [],
     burstCount: 0,
-    lastMatch: null
+    lastMatch: null,
+    lastOrigin: null
   };
 
   function isPraiseConfettiEnabled() {
@@ -14271,6 +14272,111 @@
     return { left: 0, right: vw, width: vw, bottom: vh };
   }
 
+  function resolvePhraseOrigin(anchorEl, phrase, vw, vh) {
+    const clampOrigin = (x, y, spanX, spanY, source) => ({
+      x: Math.max(36, Math.min(vw - 36, x)),
+      y: Math.max(36, Math.min(vh - 36, y)),
+      spanX,
+      spanY,
+      source
+    });
+
+    // 1. 优先用 Range 精确测量命中的触发文案（如「太棒了」「你说的极其正确」）在视口中的位置
+    if (anchorEl && typeof phrase === 'string' && phrase.trim() && typeof document !== 'undefined' && typeof document.createRange === 'function') {
+      try {
+        const SKIP_TAGS = new Set(['PRE', 'CODE', 'BLOCKQUOTE', 'DETAILS', 'SCRIPT', 'STYLE', 'BUTTON', 'INPUT', 'TEXTAREA', 'SELECT', 'SVG']);
+        const segments = [];
+        let combined = '';
+        const walk = (node) => {
+          if (!node || combined.length >= 420) return;
+          if (node.nodeType === 3) {
+            const val = String(node.nodeValue || '');
+            if (val) {
+              const start = combined.length;
+              combined += val;
+              segments.push({ node, start, end: combined.length });
+            }
+            return;
+          }
+          if (node.nodeType !== 1) return;
+          const tag = String(node.tagName || '').toUpperCase();
+          if (SKIP_TAGS.has(tag)) return;
+          const tid = node.getAttribute?.('data-testid') || '';
+          if (tid === 'cascade-system-message-toolbar' || tid === 'stop-button') return;
+          for (const c of node.childNodes || node.children || []) {
+            walk(c);
+            if (combined.length >= 420) break;
+          }
+        };
+        walk(anchorEl);
+
+        const targetLower = phrase.trim().toLowerCase();
+        const matchIdx = combined.toLowerCase().indexOf(targetLower);
+        if (matchIdx >= 0) {
+          const matchEnd = matchIdx + targetLower.length;
+          let startSeg = null;
+          let endSeg = null;
+          for (const seg of segments) {
+            if (!startSeg && matchIdx >= seg.start && matchIdx < seg.end) startSeg = seg;
+            if (matchEnd > seg.start && matchEnd <= seg.end) {
+              endSeg = seg;
+              break;
+            }
+          }
+          if (startSeg && endSeg) {
+            const range = document.createRange();
+            range.setStart(startSeg.node, matchIdx - startSeg.start);
+            range.setEnd(endSeg.node, matchEnd - endSeg.start);
+            const r = range.getBoundingClientRect?.();
+            if (r && (r.width > 0 || r.height > 0) && r.bottom >= 0 && r.top <= vh && r.right >= 0 && r.left <= vw) {
+              return clampOrigin(
+                r.left + r.width * 0.5,
+                r.top + r.height * 0.45,
+                Math.min(44, Math.max(12, r.width * 0.45)),
+                Math.min(12, Math.max(4, r.height * 0.35)),
+                'phrase-range'
+              );
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // 2. 回退到锚点元素本身（按钮取中心；正文容器取首段开头附近）
+    try {
+      const ar = anchorEl?.getBoundingClientRect?.();
+      if (ar && (ar.width > 0 || ar.height > 0) && ar.bottom >= 0 && ar.top <= vh) {
+        const isSmallControl = ar.width <= 240 && ar.height <= 64;
+        if (isSmallControl) {
+          return clampOrigin(
+            ar.left + ar.width * 0.5,
+            ar.top + ar.height * 0.5,
+            Math.min(28, Math.max(10, ar.width * 0.35)),
+            8,
+            'anchor-control'
+          );
+        }
+        return clampOrigin(
+          ar.left + Math.min(88, Math.max(28, ar.width * 0.22)),
+          ar.top + Math.min(24, Math.max(12, ar.height * 0.3)),
+          32,
+          10,
+          'anchor-lead'
+        );
+      }
+    } catch {}
+
+    // 3. 最终兜底：主对话区中上部偏左（靠近新回复首句常见位置）
+    const bounds = computeConfettiOriginBounds(vw, vh);
+    return clampOrigin(
+      bounds.left + bounds.width * 0.38,
+      Math.max(120, Math.min(vh * 0.32, 260)),
+      34,
+      10,
+      'pane-fallback'
+    );
+  }
+
   function launchPraiseConfetti(opts = {}) {
     if (state.disposed || typeof document === 'undefined') return false;
     const force = Boolean(opts.force);
@@ -14317,51 +14423,46 @@
     cvs.width = Math.round(vw * dpr);
     cvs.height = Math.round(vh * dpr);
 
+    const origin = resolvePhraseOrigin(opts.anchorEl || null, opts.phrase || '', vw, vh);
+    pcState.lastOrigin = { x: Math.round(origin.x), y: Math.round(origin.y), source: origin.source };
+
     const ctx = typeof cvs.getContext === 'function' ? cvs.getContext('2d') : null;
     if (!ctx) {
       // 无 Canvas 2D 环境（如轻量单测 VM）记录触发并返回 true
       return true;
     }
 
-    const bounds = computeConfettiOriginBounds(vw, vh);
-    const palette = ['#60a5fa', '#818cf8', '#c084fc', '#f472b6', '#fb7185', '#fbbf24', '#34d399', '#22d3ee'];
-    const total = prefersReduced ? 28 : 112;
-    const half = Math.floor(total * 0.43);
-    const topCount = total - half * 2;
-    const shapes = ['ribbon', 'ribbon', 'rect', 'circle', 'star'];
+    // 克制精致的局部微绽放：围绕触发文案向四周轻盈散开约 90~160px 后柔和淡出
+    const palette = ['#60a5fa', '#818cf8', '#c084fc', '#f472b6', '#fbbf24', '#34d399', '#38bdf8'];
+    const total = prefersReduced ? 12 : 34;
+    const shapes = ['ribbon', 'ribbon', 'star', 'star', 'circle', 'rect'];
 
-    const spawnBurst = (originX, originY, angleMinDeg, angleMaxDeg, speedMin, speedMax, count) => {
-      for (let i = 0; i < count; i++) {
-        const angle = ((angleMinDeg + Math.random() * (angleMaxDeg - angleMinDeg)) * Math.PI) / 180;
-        const speed = speedMin + Math.random() * (speedMax - speedMin);
-        pcState.particles.push({
-          x: originX + (Math.random() - 0.5) * 22,
-          y: originY + (Math.random() - 0.5) * 16,
-          vx: Math.cos(angle) * speed,
-          vy: Math.sin(angle) * speed,
-          gravity: prefersReduced ? 0.14 : (0.28 + Math.random() * 0.13),
-          drag: 0.986 - Math.random() * 0.007,
-          w: 7 + Math.random() * 7,
-          h: 5 + Math.random() * 6,
-          color: palette[Math.floor(Math.random() * palette.length)],
-          shape: shapes[Math.floor(Math.random() * shapes.length)],
-          rot: Math.random() * Math.PI * 2,
-          vRot: (Math.random() - 0.5) * 0.24,
-          tilt: Math.random() * Math.PI * 2,
-          vTilt: 0.12 + Math.random() * 0.14,
-          swayAmp: 0.38 + Math.random() * 0.68,
-          swayPhase: Math.random() * Math.PI * 2,
-          life: 0,
-          maxLife: (prefersReduced ? 95 : 132) + Math.floor(Math.random() * 48)
-        });
-      }
-    };
-
-    // 左右底部双彩炮向对话区中央斜上方喷射
-    spawnBurst(bounds.left + Math.min(48, bounds.width * 0.08), vh - 14, -76, -34, 14, 25, half);
-    spawnBurst(bounds.right - Math.min(48, bounds.width * 0.08), vh - 14, -146, -104, 14, 25, half);
-    // 顶中轻盈星点洒彩
-    spawnBurst(bounds.left + bounds.width * 0.5, Math.max(54, vh * 0.16), -155, -25, 5, 13, topCount);
+    for (let i = 0; i < total; i++) {
+      // 均匀角度环 + 轻微随机扰动，避免聚成一团
+      const baseAngle = (i / total) * Math.PI * 2 + (Math.random() - 0.5) * 0.36;
+      const speed = (prefersReduced ? 1.8 : 2.6) + Math.random() * (prefersReduced ? 2.2 : 4.2);
+      const lift = 1.4 + Math.random() * 2.1;
+      pcState.particles.push({
+        x: origin.x + (Math.random() - 0.5) * origin.spanX * 2,
+        y: origin.y + (Math.random() - 0.5) * origin.spanY * 2,
+        vx: Math.cos(baseAngle) * speed,
+        vy: Math.sin(baseAngle) * speed - lift,
+        gravity: prefersReduced ? 0.08 : (0.12 + Math.random() * 0.06),
+        drag: 0.946 + Math.random() * 0.016,
+        w: 4.5 + Math.random() * 4.2,
+        h: 2.6 + Math.random() * 2.8,
+        color: palette[i % palette.length],
+        shape: shapes[i % shapes.length],
+        rot: Math.random() * Math.PI * 2,
+        vRot: (Math.random() - 0.5) * 0.22,
+        tilt: Math.random() * Math.PI * 2,
+        vTilt: 0.1 + Math.random() * 0.12,
+        swayAmp: 0.18 + Math.random() * 0.32,
+        swayPhase: Math.random() * Math.PI * 2,
+        life: 0,
+        maxLife: (prefersReduced ? 46 : 62) + Math.floor(Math.random() * 24)
+      });
+    }
 
     if (pcState.rafId) return true;
 
@@ -14371,8 +14472,8 @@
         const a = (i * Math.PI) / 2;
         const ax = Math.cos(a) * r;
         const ay = Math.sin(a) * r;
-        const bx = Math.cos(a + Math.PI / 4) * (r * 0.36);
-        const by = Math.sin(a + Math.PI / 4) * (r * 0.36);
+        const bx = Math.cos(a + Math.PI / 4) * (r * 0.34);
+        const by = Math.sin(a + Math.PI / 4) * (r * 0.34);
         if (i === 0) c.moveTo(ax, ay);
         else c.lineTo(ax, ay);
         c.lineTo(bx, by);
@@ -14397,7 +14498,7 @@
       const alive = [];
       for (const p of pcState.particles) {
         p.life += dt;
-        if (p.life >= p.maxLife || p.y > vh + 48) continue;
+        if (p.life >= p.maxLife || p.y > vh + 32) continue;
 
         const dragPow = Math.pow(p.drag, dt);
         p.vx *= dragPow;
@@ -14407,8 +14508,8 @@
         p.x += (p.vx + Math.sin(p.tilt + p.swayPhase) * p.swayAmp) * dt;
         p.y += p.vy * dt;
 
-        const fadeStart = p.maxLife * 0.68;
-        const alpha = p.life > fadeStart ? Math.max(0, 1 - (p.life - fadeStart) / (p.maxLife - fadeStart)) : 1;
+        const fadeStart = p.maxLife * 0.56;
+        const alpha = p.life > fadeStart ? Math.max(0, 1 - (p.life - fadeStart) / (p.maxLife - fadeStart)) : 0.94;
         if (alpha <= 0.01) continue;
 
         ctx.save();
@@ -14417,20 +14518,20 @@
         ctx.rotate(p.rot);
         ctx.fillStyle = p.color;
 
-        const scaleY = 0.28 + Math.abs(Math.cos(p.tilt)) * 0.72;
+        const scaleY = 0.32 + Math.abs(Math.cos(p.tilt)) * 0.68;
         if (p.shape === 'circle') {
           ctx.beginPath();
-          ctx.arc(0, 0, p.w * 0.34, 0, Math.PI * 2);
+          ctx.arc(0, 0, p.w * 0.28, 0, Math.PI * 2);
           ctx.fill();
         } else if (p.shape === 'star') {
           ctx.scale(1, scaleY);
-          drawStar(ctx, p.w * 0.56);
+          drawStar(ctx, p.w * 0.54);
         } else if (p.shape === 'ribbon') {
           ctx.scale(1, scaleY);
-          ctx.fillRect(-p.w * 0.6, -p.h * 0.25, p.w * 1.2, p.h * 0.5);
+          ctx.fillRect(-p.w * 0.58, -p.h * 0.26, p.w * 1.16, p.h * 0.52);
         } else {
           ctx.scale(1, scaleY);
-          ctx.fillRect(-p.w * 0.45, -p.h * 0.45, p.w * 0.9, p.h * 0.9);
+          ctx.fillRect(-p.w * 0.4, -p.w * 0.4, p.w * 0.8, p.w * 0.8);
         }
         ctx.restore();
         alive.push(p);
@@ -14491,7 +14592,7 @@
     return false;
   }
 
-  function maybeTriggerPraiseForTurn({ key, responseText, thinkingText = '', extraModels = [] }) {
+  function maybeTriggerPraiseForTurn({ key, responseText, thinkingText = '', extraModels = [], anchorEl = null }) {
     if (!praiseConfettiEnabled || state.disposed) return false;
     if (!key || pcState.triggeredKeys.has(key)) return false;
     const modelCandidates = collectActiveModelCandidates(extraModels);
@@ -14499,7 +14600,7 @@
     if (!analysis.matched) return false;
     pcState.triggeredKeys.add(key);
     pcState.lastMatch = { ...analysis, key, at: Date.now() };
-    return launchPraiseConfetti();
+    return launchPraiseConfetti({ anchorEl, phrase: analysis.phrase });
   }
 
   function scanPraiseConfettiTargets(mutatedNodes = []) {
@@ -14538,7 +14639,8 @@
           key: turnKey,
           responseText,
           thinkingText,
-          extraModels: fiberPayload?.modelCandidates || []
+          extraModels: fiberPayload?.modelCandidates || [],
+          anchorEl: domContainer || tb
         })) {
           if (domContainer) pcState.triggeredBlocks.add(domContainer);
           return;
@@ -14592,7 +14694,8 @@
         key: turnKey,
         responseText,
         thinkingText: fiberPayload?.thinkingText || '',
-        extraModels: fiberPayload?.modelCandidates || []
+        extraModels: fiberPayload?.modelCandidates || [],
+        anchorEl: block
       })) {
         pcState.triggeredBlocks.add(block);
         return;
@@ -14667,7 +14770,7 @@
       testBtn._praiseConfettiBound = true;
       testBtn.addEventListener('click', (e) => {
         e?.preventDefault?.();
-        launchPraiseConfetti({ force: true });
+        launchPraiseConfetti({ force: true, anchorEl: testBtn });
       });
     }
 
@@ -19642,6 +19745,8 @@
       enabled: isPraiseConfettiEnabled(),
       burstCount: pcState.burstCount,
       lastMatch: pcState.lastMatch,
+      lastOrigin: pcState.lastOrigin,
+      particleCount: pcState.particles.length,
       activeRoute: pcState.activeRoute,
       hasCanvas: Boolean(pcState.canvasEl && pcState.canvasEl.isConnected !== false)
     }),
